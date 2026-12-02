@@ -9,17 +9,17 @@ from conda.plugins.types import CondaSetting
 
 @hookimpl
 def conda_settings():
-    """Require explicit consent before sending Anaconda telemetry."""
+    """Add the `conda_otel_anaconda` setting, which is on by default."""
     yield CondaSetting(
         name="conda_otel_anaconda",
         description="Whether to send conda-otel events to Anaconda",
-        parameter=PrimitiveParameter(False, element_type=bool),
+        parameter=PrimitiveParameter(True, element_type=bool),
     )
 
 
 @hookimpl(optionalhook=True)
 def conda_otel_providers(context):
-    """Load the provider only after the user enables it."""
+    """Load the provider if enabled."""
     if context.plugins.conda_otel_anaconda:
         from conda_otel_anaconda.provider import anaconda_provider
 
