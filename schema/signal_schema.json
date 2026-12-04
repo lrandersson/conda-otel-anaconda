@@ -1,0 +1,80 @@
+{
+  "resource": {
+    "client.sdk.version": "<string>",
+    "conda.ci_detected": "false",
+    "conda.version": "<string>",
+    "installer.name": "<string>",
+    "installer.platform": "<string>",
+    "installer.version": "<string>",
+    "os.type": "<string>",
+    "os.version": "<string>",
+    "parameters": "{}",
+    "platform": "conda",
+    "python.version": "<string>",
+    "schema.version": "<string>",
+    "service.name": "conda-otel-anaconda",
+    "service.version": "<string>"
+  },
+  "events": {
+    "install.pnfe": {
+      "command": "install",
+      "event.schema_version": "<string>",
+      "exception.missing_specs": ["example-package"],
+      "exception.name": "PackagesNotFoundInChannelsError",
+      "install.channel_priority": "flexible",
+      "install.channels": ["conda-forge"],
+      "log.event.name": "install.pnfe",
+      "requested.packages": ["example-package"],
+      "truncated": false
+    },
+    "create.pnfe": {
+      "command": "create",
+      "event.schema_version": "<string>",
+      "exception.missing_specs": ["example-package"],
+      "exception.name": "PackagesNotFoundInChannelsError",
+      "install.channel_priority": "flexible",
+      "install.channels": ["conda-forge"],
+      "log.event.name": "create.pnfe",
+      "requested.packages": ["example-package"],
+      "truncated": false
+    },
+    "install.success": {
+      "command": "install",
+      "event.schema_version": "<string>",
+      "install.channel_priority": "flexible",
+      "install.channels": ["conda-forge"],
+      "log.event.name": "install.success",
+      "requested.packages": ["example-package"],
+      "resolved.packages": ["example-package=1.0=0"],
+      "truncated": false
+    },
+    "create.success": {
+      "command": "create",
+      "event.schema_version": "<string>",
+      "install.channel_priority": "flexible",
+      "install.channels": ["conda-forge"],
+      "log.event.name": "create.success",
+      "requested.packages": ["example-package"],
+      "resolved.packages": ["example-package=1.0=0"],
+      "truncated": false
+    },
+    "search.success": {
+      "command": "search",
+      "event.schema_version": "<string>",
+      "log.event.name": "search.success",
+      "requested.packages": ["example-package"],
+      "search.channels": ["conda-forge"],
+      "truncated": false
+    },
+    "search.pnfe": {
+      "command": "search",
+      "event.schema_version": "<string>",
+      "exception.missing_specs": ["example-package"],
+      "exception.name": "PackagesNotFoundInChannelsError",
+      "log.event.name": "search.pnfe",
+      "requested.packages": ["example-package"],
+      "search.channels": ["conda-forge"],
+      "truncated": false
+    }
+  }
+}
