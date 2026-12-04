@@ -15,7 +15,7 @@ from conda.plugins.manager import CondaPluginManager
 from conda_otel import core
 from conda_otel import hooks as core_hooks
 from conda_otel.core import Dispatcher, Event
-from conda_otel.events import EventName, matched_events
+from conda_otel.events import Command, Outcome, event_name, matched_events
 from conftest import decode_request
 
 from conda_otel_anaconda import __version__, hooks
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from conftest import RecordingServer
 
 SUCCESS = Event(
-    EventName.SUCCESS,
+    event_name(Command.INSTALL, Outcome.SUCCESS),
     {
         "command": "install",
         "channels": ("conda-forge", "https://internal.example.com/secret"),
@@ -37,7 +37,7 @@ SUCCESS = Event(
     },
 )
 PNFE = Event(
-    EventName.PACKAGES_NOT_FOUND,
+    event_name(Command.INSTALL, Outcome.PACKAGES_NOT_FOUND),
     {
         "command": "install",
         "channels": ("defaults",),
@@ -103,7 +103,7 @@ def test_subscriptions_match_handler_keys() -> None:
 def test_long_lists_are_truncated() -> None:
     """Trim lists over the item limit and set the truncated flag."""
     many = Event(
-        EventName.SUCCESS,
+        SUCCESS.name,
         {
             **SUCCESS.attributes,
             "resolved_packages": [f"pkg{i}=1.0=0" for i in range(100)],
