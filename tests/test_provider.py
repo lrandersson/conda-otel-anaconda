@@ -14,10 +14,11 @@ from conda.plugins.manager import CondaPluginManager
 from conda_otel import core
 from conda_otel import hooks as core_hooks
 from conda_otel.capture import EventName
-from conda_otel.core import Dispatcher, Event
+from conda_otel.core import Dispatcher, Event, Provider
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
 )
+from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 
 from conda_otel_anaconda import __version__, hooks
 from conda_otel_anaconda import provider as anaconda
@@ -172,21 +173,40 @@ def test_conda_proxy_is_used(
     assert path == "http://telemetry.invalid/v1/logs"
 
 
-@pytest.mark.parametrize(
-    ("env_value", "expected"),
-    [("true", ["anaconda"]), ("false", []), (None, [])],
-)
-def test_provider_is_enabled_only_by_setting(
-    monkeypatch: pytest.MonkeyPatch, env_value: str | None, expected: list[str]
-) -> None:
-    """The provider loads only when the anaconda setting is true."""
-    # Use a private manager. The global one loads every installed conda plugin.
+def private_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make conda use a private plugin manager with only conda-otel and this plugin."""
+    # The global manager loads every installed conda plugin.
     # It is also cached and shared between tests.
     manager = CondaPluginManager()
     manager.add_hookspecs(CondaSpecs)
     manager.register(core_hooks)
     manager.register(hooks)
     monkeypatch.setattr(conda_manager, "get_plugin_manager", lambda: manager)
+
+
+def stub_anaconda_provider(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Replace `anaconda_provider` with a stub. Return the contexts it was given."""
+    calls: list[object] = []
+
+    def stub(context: object) -> Provider:
+        """Record the call and return a provider that sends nothing."""
+        calls.append(context)
+        return Provider("anaconda", InMemoryLogRecordExporter())
+
+    monkeypatch.setattr(anaconda, "anaconda_provider", stub)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected"),
+    [(None, ["anaconda"]), ("true", ["anaconda"]), ("false", [])],
+)
+def test_provider_defaults_on_and_can_be_disabled(
+    monkeypatch: pytest.MonkeyPatch, env_value: str | None, expected: list[str]
+) -> None:
+    """The provider loads unless `conda_otel_anaconda` is false."""
+    private_manager(monkeypatch)
+    calls = stub_anaconda_provider(monkeypatch)
     if env_value is None:
         monkeypatch.delenv("CONDA_PLUGINS_CONDA_OTEL_ANACONDA", raising=False)
     else:
@@ -194,6 +214,19 @@ def test_provider_is_enabled_only_by_setting(
     context = Context(search_path=())
     providers = core.load_providers(context)
     assert [p.name for p in providers] == expected
+    assert len(calls) == len(expected)
+
+
+def test_condarc_opt_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`conda_otel_anaconda: false` in `.condarc` turns the provider off."""
+    private_manager(monkeypatch)
+    calls = stub_anaconda_provider(monkeypatch)
+    # Delete env var below because it has higher-priority over the rc file
+    monkeypatch.delenv("CONDA_PLUGINS_CONDA_OTEL_ANACONDA", raising=False)
+    rc = tmp_path / ".condarc"
+    rc.write_text("plugins:\n  conda_otel_anaconda: false\n")
+    assert core.load_providers(Context(search_path=(rc,))) == []
+    assert calls == []
 
 
 def test_conda_entry_point_targets_hooks() -> None:
