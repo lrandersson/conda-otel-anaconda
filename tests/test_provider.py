@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import platform
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -161,6 +162,7 @@ def test_signals_reach_the_endpoint(otlp_server: RecordingServer) -> None:
             kv.key: kv.value.string_value for kv in resource_logs.resource.attributes
         }
         assert resource["aau.client.token"] == "test-client-token"
+        assert resource["os.type"] == platform.system()
         for record in resource_logs.scope_logs[0].log_records:
             name = record.body.string_value
             names.append(name)

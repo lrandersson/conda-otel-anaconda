@@ -188,7 +188,6 @@ def anaconda_provider(context: Context, endpoint: str = ENDPOINT) -> Provider:
             "service.name": "conda-otel-anaconda",
             "service.version": __version__,
             "platform": "conda",
-            "os.type": platform.system(),
             "python.version": platform.python_version(),
             "client.sdk.version": __version__,
             "schema.version": RESOURCE_SCHEMA_VERSION,
