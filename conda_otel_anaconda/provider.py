@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
 import requests
 from anaconda_anon_usage import tokens
+from conda.auxlib.type_coercion import boolify
 from conda_otel.core import Event, Provider
 from conda_otel.events import Command, EventSelector, Outcome, event_name
 from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 
-from conda_otel_anaconda import __version__
+from conda_otel_anaconda import __version__, installer_metadata
 
 if TYPE_CHECKING:
     from typing import Any
@@ -181,6 +183,11 @@ def anaconda_provider(context: Context, endpoint: str = ENDPOINT) -> Provider:
     proxy = requests.utils.select_proxy(endpoint, context.proxy_servers)
     if proxy:
         session.proxies = {"http": proxy, "https": proxy}
+    try:
+        ci_detected = boolify(os.environ.get("CI", ""))
+    except ValueError:
+        # Conda raises TypeCoercionError or ValueError for unparseable strings.
+        ci_detected = False
     return Provider(
         name="anaconda",
         exporter=OTLPLogExporter(endpoint=endpoint, timeout=2, session=session),
@@ -193,6 +200,8 @@ def anaconda_provider(context: Context, endpoint: str = ENDPOINT) -> Provider:
             "client.sdk.version": __version__,
             "schema.version": RESOURCE_SCHEMA_VERSION,
             "parameters": "{}",
+            "conda.ci_detected": "true" if ci_detected else "false",
+            **installer_metadata.get_installer_data(context.root_prefix),
             **get_aau_attributes(),
         },
         transform=transform,
