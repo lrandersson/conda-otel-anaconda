@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import platform
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+import conda
 import conda.plugins.manager as conda_manager
 import pytest
 from conda.base.context import Context
@@ -20,8 +22,9 @@ from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
 )
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 
-from conda_otel_anaconda import hooks
+from conda_otel_anaconda import hooks, installer_metadata
 from conda_otel_anaconda import provider as anaconda
+from conda_otel_anaconda.installer_metadata import InstallerField
 
 if TYPE_CHECKING:
     from typing import Any
@@ -49,6 +52,22 @@ PNFE = Event(
         "exception_name": "PackagesNotFoundInChannelsError",
     },
 )
+INSTALLER_INFO = {
+    InstallerField.NAME: "TestInstaller",
+    InstallerField.PLATFORM: "linux-64",
+    InstallerField.VERSION: "1.2.3",
+    "type": "sh",
+}
+INSTALLER_ATTRIBUTES = {
+    f"installer.{field}": INSTALLER_INFO[field]
+    for field in (InstallerField.NAME, InstallerField.PLATFORM, InstallerField.VERSION)
+}
+
+
+@pytest.fixture
+def provider_context(tmp_path: Path) -> SimpleNamespace:
+    """Give the provider an isolated root prefix."""
+    return SimpleNamespace(proxy_servers={}, root_prefix=str(tmp_path))
 
 
 @pytest.mark.parametrize(
@@ -93,10 +112,10 @@ def test_install_signal(source: Event, expected: dict[str, Any]) -> None:
     assert event.attributes == expected
 
 
-def test_subscriptions_match_handler_keys() -> None:
+def test_subscriptions_match_handler_keys(provider_context: SimpleNamespace) -> None:
     """The provider subscribes to exactly the events it handles."""
     provider = anaconda.anaconda_provider(
-        SimpleNamespace(proxy_servers={}), "http://127.0.0.1:9/v1/logs"
+        provider_context, "http://127.0.0.1:9/v1/logs"
     )
     expected = {"install.success", "install.packages_not_found"}
     assert matched_events(provider.events) == set(anaconda.INSTALL_EVENTS) == expected
@@ -139,12 +158,21 @@ def test_other_events_are_dropped() -> None:
     assert anaconda.transform(Event("create.success", {})) is None
 
 
-def test_signals_reach_the_endpoint(otlp_server: RecordingServer) -> None:
+def test_signals_reach_the_endpoint(
+    otlp_server: RecordingServer,
+    provider_context: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Install signals reach the endpoint. Other events do not."""
+    (tmp_path / ".installer.info").write_text(
+        json.dumps(INSTALLER_INFO), encoding="utf-8"
+    )
+    monkeypatch.setenv("CI", "1")
     dispatcher = Dispatcher(
         [
             anaconda.anaconda_provider(
-                SimpleNamespace(proxy_servers={}), f"{otlp_server.endpoint}/v1/logs"
+                provider_context, f"{otlp_server.endpoint}/v1/logs"
             )
         ]
     )
@@ -157,10 +185,19 @@ def test_signals_reach_the_endpoint(otlp_server: RecordingServer) -> None:
     for _path, _type, body in otlp_server.received:
         request = ExportLogsServiceRequest.FromString(body)
         resource_logs = request.resource_logs[0]
-        resource = {
-            kv.key: kv.value.string_value for kv in resource_logs.resource.attributes
-        }
-        assert resource["aau.client.token"] == "test-client-token"
+        resource = {kv.key: kv.value for kv in resource_logs.resource.attributes}
+        assert resource["aau.client.token"].string_value == "test-client-token"
+        for key, expected in {
+            "conda.version": conda.__version__,
+            "os.version": platform.release(),
+            "conda.ci_detected": "true",
+            **INSTALLER_ATTRIBUTES,
+        }.items():
+            assert resource[key].WhichOneof("value") == "string_value"
+            assert resource[key].string_value == expected
+        assert {key for key in resource if key.startswith("installer.")} == set(
+            INSTALLER_ATTRIBUTES
+        )
         for record in resource_logs.scope_logs[0].log_records:
             name = record.body.string_value
             names.append(name)
@@ -174,21 +211,162 @@ def test_signals_reach_the_endpoint(otlp_server: RecordingServer) -> None:
     assert sorted(names) == ["install.pnfe", "install.success"]
 
 
-def test_anaconda_endpoint_is_blocked(loopback_only: list[str]) -> None:
-    """The test fixture blocks connections to the production endpoint."""
-    dispatcher = Dispatcher(
-        [anaconda.anaconda_provider(SimpleNamespace(proxy_servers={}))]
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(None, "false", id="unset"),
+        pytest.param("0", "false", id="zero"),
+        pytest.param("1", "true", id="one"),
+        pytest.param("unrecognized", "false", id="unrecognized"),
+        pytest.param("\u00b2", "false", id="unparseable-numeric"),
+    ],
+)
+def test_ci_resource_attribute(
+    provider_context: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str | None,
+    expected: str,
+) -> None:
+    """The CI value becomes a lowercase string. Unknown values become false."""
+    if value is None:
+        monkeypatch.delenv("CI", raising=False)
+    else:
+        monkeypatch.setenv("CI", value)
+    provider = anaconda.anaconda_provider(provider_context)
+    assert provider.resource_attributes["conda.ci_detected"] == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param(
+            json.dumps(INSTALLER_INFO).encode()[:-1]
+            + b',"extra":'
+            + b"[" * 40
+            + b'"not exported"'
+            + b"]" * 40
+            + b"}",
+            INSTALLER_ATTRIBUTES,
+            id="valid-with-nested-extra-key",
+        ),
+        pytest.param(None, {}, id="missing"),
+        pytest.param(b"{", {}, id="malformed"),
+        pytest.param(
+            json.dumps({**INSTALLER_INFO, "extra": float("nan")}).encode(),
+            {},
+            id="non-json-number",
+        ),
+        pytest.param(b"[]", {}, id="not-an-object"),
+        pytest.param(b'{"name":"TestInstaller"}', {}, id="incomplete"),
+        pytest.param(
+            json.dumps({**INSTALLER_INFO, "type": 1}).encode(), {}, id="wrong-type"
+        ),
+        pytest.param(
+            json.dumps({**INSTALLER_INFO, "type": ""}).encode(), {}, id="empty"
+        ),
+        pytest.param(
+            json.dumps({**INSTALLER_INFO, "name": "x" * 257}).encode(),
+            {},
+            id="overlong-field",
+        ),
+        pytest.param(
+            json.dumps(INSTALLER_INFO).encode().ljust(100 * 1024 + 1),
+            {},
+            id="oversized-file",
+        ),
+        pytest.param(
+            json.dumps({**INSTALLER_INFO, "name": "\ud800"}).encode(),
+            {},
+            id="unpaired-surrogate",
+        ),
+    ],
+)
+def test_installer_resource_attributes(
+    provider_context: SimpleNamespace,
+    tmp_path: Path,
+    content: bytes | None,
+    expected: dict[str, str],
+) -> None:
+    """Valid metadata adds only the three approved fields."""
+    baseline = anaconda.anaconda_provider(provider_context).resource_attributes
+    if content is not None:
+        (tmp_path / ".installer.info").write_bytes(content)
+    provider = anaconda.anaconda_provider(provider_context)
+    assert provider.resource_attributes == {**baseline, **expected}
+
+
+@pytest.mark.parametrize(
+    "input_kind",
+    ["invalid-utf8", "decoder-recursion", "directory", "unreadable"],
+)
+def test_unsafe_installer_metadata_does_not_prevent_export(
+    provider_context: SimpleNamespace,
+    tmp_path: Path,
+    otlp_server: RecordingServer,
+    monkeypatch: pytest.MonkeyPatch,
+    input_kind: str,
+) -> None:
+    """Unsafe or unreadable metadata does not stop the install signal."""
+    path = tmp_path / ".installer.info"
+    if input_kind == "invalid-utf8":
+        path.write_bytes(json.dumps(INSTALLER_INFO).encode() + b"\xff")
+    elif input_kind == "decoder-recursion":
+        path.write_text(json.dumps(INSTALLER_INFO), encoding="utf-8")
+
+        def recursion_error(*args: Any, **kwargs: Any) -> None:
+            raise RecursionError
+
+        monkeypatch.setattr(
+            installer_metadata, "json", SimpleNamespace(loads=recursion_error)
+        )
+    elif input_kind == "directory":
+        path.mkdir()
+    else:
+        path.write_text(json.dumps(INSTALLER_INFO), encoding="utf-8")
+        original_open = Path.open
+
+        def denied(file, *args, **kwargs):
+            if file == path:
+                raise PermissionError
+            return original_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", denied)
+
+    provider = anaconda.anaconda_provider(
+        provider_context, f"{otlp_server.endpoint}/v1/logs"
     )
+    dispatcher = Dispatcher([provider])
+    dispatcher.emit(SUCCESS)
+    assert dispatcher.flush() == {"anaconda": True}
+    ((_, _, body),) = otlp_server.received
+    request = ExportLogsServiceRequest.FromString(body)
+    assert not any(
+        kv.key.startswith("installer.")
+        for kv in request.resource_logs[0].resource.attributes
+    )
+
+
+def test_anaconda_endpoint_is_blocked(
+    loopback_only: list[str], provider_context: SimpleNamespace
+) -> None:
+    """The test fixture blocks connections to the production endpoint."""
+    dispatcher = Dispatcher([anaconda.anaconda_provider(provider_context)])
     dispatcher.emit(SUCCESS)
     assert dispatcher.flush() == {"anaconda": False}
     assert "public.telemetry.anaconda.com" in loopback_only
 
 
-def test_conda_proxy_is_used(otlp_server: RecordingServer) -> None:
+def test_conda_proxy_is_used(
+    otlp_server: RecordingServer, provider_context: SimpleNamespace
+) -> None:
     """The provider sends through the proxy from the conda settings."""
-    context = SimpleNamespace(proxy_servers={"http": otlp_server.endpoint})
+    provider_context.proxy_servers = {"http": otlp_server.endpoint}
     dispatcher = Dispatcher(
-        [anaconda.anaconda_provider(context, "http://telemetry.invalid/v1/logs")]
+        [
+            anaconda.anaconda_provider(
+                provider_context, "http://telemetry.invalid/v1/logs"
+            )
+        ]
     )
     dispatcher.emit(SUCCESS)
     assert dispatcher.flush() == {"anaconda": True}

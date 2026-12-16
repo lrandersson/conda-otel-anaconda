@@ -10,8 +10,6 @@ This document contains a proposal of what to do in addition to what is already i
 | --- | --- | --- |
 | Add | `service.name`, `service.version` | Provider name and version |
 | Add | `parameters` | `"{}"` |
-| Add | `conda.ci_detected` | `"true"` or `"false"` using CAT's `CI` parsing |
-| Add | `installer.name`, `installer.platform`, `installer.version` | Valid `.installer.info` in the Conda root prefix |
 
 ## Events
 
